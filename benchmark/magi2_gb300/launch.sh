@@ -13,13 +13,9 @@ unset SGLANG_MAGI2_SM103_FP8_MOE
 case "$(cat "$stage/profile")" in
     baseline)
         export GB8_MODE=sol SGLANG_MAGI2_BASE_TIER=fp8_experts_fast
-        export SGLANG_MAGI2_LONGCHENG=0
         ;;
     optimized)
         export GB8_MODE=sol2 SGLANG_MAGI2_BASE_TIER=nvfp4_cost
-        export SGLANG_MAGI2_LONGCHENG=1 SGLANG_MAGI2_LONGCHENG_LAYERS=all
-        export SGLANG_MAGI2_MOE_SCHEDULE=parallel SGLANG_MAGI2_LC_DEFER=1
-        export SGLANG_MAGI2_LC_OUTER=1 SGLANG_MAGI2_LC_DENSE=1 SGLANG_MAGI2_LC_RING_CE=0
         export SOL2_BETA=1.35 SOL2_HEAD_CHUNK=8
         ;;
     *) echo "Unknown profile" >&2; exit 2 ;;

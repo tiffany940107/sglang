@@ -149,7 +149,7 @@ def prepare(out, node, hosts):
     return nodes[0]["port"], nodes[0]["http"]
 
 
-def validate_row(row, rank, overlap, lc, mhc):
+def validate_row(row, rank, overlap, mhc):
     require(
         row["node"] == rank // 4 and row["local_device"] == rank % 4,
         "node/rank mapping mismatch",
@@ -172,10 +172,6 @@ def validate_row(row, rank, overlap, lc, mhc):
         require(
             row["sol"]["sparse_calls"] == 340 and row["sol"]["dense_calls"] == 120,
             "D3 + S5 calls",
-        )
-    if lc:
-        require(
-            row.get("longcheng", {}).get("routed", 0) > 0, "no Longcheng expert call"
         )
     if mhc:
         require(row["mhc_packed"] > 0, "mHC pack not used")
@@ -211,14 +207,13 @@ def measure_baseline(out, port):
     import client
 
     overlap = os.environ["GB8_OVERLAP"] == "1"
-    lc = os.environ["SGLANG_MAGI2_LONGCHENG"] == "1"
     mhc = os.environ["SGLANG_MAGI2_MHC_PREPACK"] == "1"
     original = client.validate_timing
 
     def validate(root, n, mode, fmt, idx, frames):
         rows = wait_records(root, idx)
         for i, row in enumerate(rows):
-            validate_row(row, i, overlap, lc, mhc)
+            validate_row(row, i, overlap, mhc)
         return original(root, n, mode, fmt, idx, frames)
 
     client.validate_timing = validate

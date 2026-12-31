@@ -72,8 +72,8 @@
                  return
 -            if device.type != "cuda" or ep_size != 4:
 -                raise ValueError("Resident NVFP4 experts require CUDA EP4")
-+            if device.type != "cuda" or ep_size not in (4,8):
-+                raise ValueError("Test requires CUDA EP4 or EP8")
++            if device.type != "cuda" or ep_size != 8:
++                raise ValueError("FlashInfer requires CUDA EP8")
              from sglang.kernels.ops.diffusion.gemm.magi2_moe_fp4_blackwell import (
                  magi2_blackwell_fp4_supported,
              )
@@ -93,101 +93,29 @@
              )
              if sol_out is not None:
                  return sol_out
-@@ -3025,10 +3027,15 @@
-             and self.shared_gate_up_proj._can_run_fp8(x)
-             and self.modality_gate_up_proj._can_run_fp8(x)
-         )
-+        from . import magi2_longcheng as _lc_outer
-+        fuse_outer = (not share_fp8 and request_allows("high")
-+                      and _lc_outer._outer_supported(self, x, unchunked))
-         x_in = x if x.dtype == torch.bfloat16 else x.bfloat16()
-         if share_fp8:
-             x_q, x_s = quantize_activation_fp8(x_in)
-             split = self.split_linear.forward_prequant_fp8(x_q, x_s, ids, x_bf16=x_in)
-+        elif fuse_outer:
-+            split = _lc_outer._outer_split(self, x)
-         else:
-             split = self.split_linear(x, ids)
-         # Preserve the reference expert GEMM shapes and accumulation order.
-@@ -3053,6 +3060,11 @@
-                     x_q, x_s, ids, x_bf16=x_in
-                 )
-             else:
-+                from . import magi2_longcheng as _lc_dense
-+                if request_allows("high"):
-+                    output = _lc_dense._dense_branch(self, x_in, ids, specific=False)
-+                    if output is not None:
-+                        return output
-                 sh_up = self.shared_gate_up_proj(x, ids)
-             return _swiglu_linear(self.shared_down_proj, sh_up, ids)
-
-@@ -3062,9 +3074,18 @@
-                     x_q, x_s, ids, x_bf16=x_in
-                 )
-             else:
-+                from . import magi2_longcheng as _lc_dense
-+                if request_allows("high"):
-+                    output = _lc_dense._dense_branch(self, x_in, ids, specific=True)
-+                    if output is not None:
-+                        return output
-                 mod_up = self.modality_gate_up_proj(x, ids)
-             return _swiglu_linear(self.modality_down_proj, mod_up, ids)
-
-+        if fuse_outer:
-+            return _lc_outer._outer_forward_parts(
-+                self, split, gather_fn, scatter_fn, video_prefix_len, nonvideo_spans
-+            )
-         return_fp8_routed = (
-             self.merge_linear._can_run_fp8(split)
-             and not self.merge_linear._w_bf16_modalities
-@@ -3674,6 +3695,13 @@
+@@ -3674,6 +3676,11 @@
                          )
                      experts._gptq_int4 = Magi2GptqExperts(packed_experts)
                  elif fmt == "nvfp4":
-+                    from . import magi2_longcheng as _lc
-+                    if _lc.selected(block_idx):
-+                        if packed_experts is not None:
-+                            raise ValueError("Longcheng pack requires the original BF16 tensors")
-+                        _lc.prepare(block.mlp.moe_mlp)
-+                    else:
-+                        _lc.clear(block.mlp.moe_mlp)
++                    from . import magi2_flashinfer
++
++                    if packed_experts is not None:
++                        raise ValueError("FlashInfer needs the original BF16 experts")
++                    magi2_flashinfer.prepare(block.mlp.moe_mlp)
                      experts.quantize_experts_nvfp4(
                          release_bf16=release, packed=packed_experts
                      )
 --- a/sglang/multimodal_gen/runtime/models/dits/magi2_moe.py
 +++ b/sglang/multimodal_gen/runtime/models/dits/magi2_moe.py
-@@ -19,6 +19,8 @@
-     request_allows,
- )
- from sglang.multimodal_gen.runtime.utils.logging_utils import init_logger
-+
-+from . import magi2_longcheng as _lc
-
- logger = init_logger(__name__)
-
-@@ -1474,6 +1476,7 @@
+@@ -1474,6 +1474,7 @@
 
      def clear_weight_cache(self) -> None:
          # The weight updater can write through .data without bumping _version.
-+        _lc.clear(self)
++        self._fi_weights = None
          self.router._gate_bf16x3.clear()
          self.router._gate_bf16x3_per_head.clear()
          if self.experts._fp8_cache is not None:
-@@ -1617,6 +1620,13 @@
-             single_tail = None
-             chunk_tails = [None] * len(parts)
-         eff_tail = single_tail if single_tail is not None else 0
-+        if getattr(_lc._state, "fused_outer", False):
-+            # chunk_tails/chunk_ranges above are the native SGLang values.
-+            # The caller has checked SM10x, NCCL, TP1 and a single full chunk.
-+            packed = hidden_states.view(self.ep_size, len(hidden_states), self.local_num_heads * 512)
-+            return self._forward_nccl(
-+                packed, gather_beside, scatter_beside, chunk_tails[0], chunk_ranges[0]
-+            )
-         if (
-             self.ep_size > 1
-             and hidden_states.is_cuda
-@@ -1761,7 +1771,7 @@
+@@ -1761,7 +1762,7 @@
              is_cuda_sm,
          )
 
@@ -196,48 +124,41 @@
              arch_ok = is_cuda_sm(10, device)
          elif self.ep_size == 8 and envs.SGLANG_MAGI2_SM90_EP_OVERLAP:
              arch_ok = is_cuda_cap(9, 0, device)
-@@ -1775,6 +1785,17 @@
+@@ -1775,6 +1776,9 @@
          )
 
      def _forward_nccl(self, x, gather_beside, scatter_beside, tail_start, tail_ranges):
 +        import experiment
 +        if experiment.ACTIVE is not None:
 +            experiment.ACTIVE.overlaps += 1
-+        if self.experts._blackwell_fp4 is not None:
-+            alternative = _lc.scheduled(
-+                self, x, gather_beside, scatter_beside, tail_start, tail_ranges
-+            )
-+            if alternative is not None:
-+                return alternative
-+        if getattr(_lc._state, "fused_outer", False):
-+            raise RuntimeError("Packed projection cannot enter token-major fallback")
          # Drop each staging allocation before starting the next large operation.
          recv, shared = _nccl_exchange_beside(
              self._pack_gather(x), self.ep_group, gather_beside
-@@ -2294,6 +2315,16 @@
+@@ -2294,6 +2298,18 @@
          if fp4 is not None:
              if not request_allows("high"):
                  raise ValueError("NVFP4 experts require quality='high'")
-+            if _lc.enabled and self.ep_size in (4, 8):
-+                ranges = _resolved_tail_ranges
-+                if _resolved_tail_start == 0 and ranges is None:
-+                    ranges = ((0, owned.shape[0]),)
-+                shortcut = _lc.run_local(
-+                    self, owned, _resolved_tail_start or w8a16_tail_start, ranges,
-+                    get_forward_context().current_timestep if self.nvfp4_activation == "mixed" else None,
-+                )
-+                if shortcut is not None:
-+                    return shortcut
++            import experiment
++            from . import magi2_flashinfer
++
++            ranges = _resolved_tail_ranges
++            if _resolved_tail_start == 0 and ranges is None:
++                ranges = ((0, owned.shape[0]),)
++            result = magi2_flashinfer.run_local(
++                self, owned, _resolved_tail_start or w8a16_tail_start, ranges,
++                get_forward_context().current_timestep, experiment.ACTIVE,
++            )
++            if result is not None:
++                return result
              if self.ep_size == 1:
                  # SM120 consumes head-local IDs directly from the Base router.
                  ids, weights, _, _ = self.router.route_base_ranked(owned)
-@@ -2309,6 +2340,9 @@
+@@ -2309,6 +2325,8 @@
              if mixed:
                  step = get_forward_context().current_timestep
                  early = step is not None and 0 <= step < fp4.w4a16_early_steps
-+            import experiment
 +            if experiment.ACTIVE is not None:
-+                experiment.ACTIVE.fp4_calls+=1
++                experiment.ACTIVE.fp4_calls += 1
              return fp4(
                  tokens,
                  ids,

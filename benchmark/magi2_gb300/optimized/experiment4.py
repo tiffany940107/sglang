@@ -34,16 +34,23 @@ def configure(model, ctx, rank, frames):
     ctx.w4a16 = [0] * 16
     ctx.w4a16_rows = [0] * 16
     ctx.w4a4 = [0] * 16
-    ctx.lc_video = [0] * 16
+    ctx.fi_video = [0] * 16
+    ctx.fi_rows = 0
+    ctx.fi_protected_rows = 0
 
 
 def annotate(ctx, row):
+    from sglang.multimodal_gen.runtime.models.dits.magi2_flashinfer import REVISION
+
     row.update(
+        flashinfer_revision=REVISION,
+        fi_rows=ctx.fi_rows,
+        fi_protected_rows=ctx.fi_protected_rows,
         v4=ctx.v4,
         splitkv=getattr(ctx, "v4_splitkv", 0),
         splitkv_shapes=getattr(ctx, "v4_splitkv_shapes", {}),
         splitkv_steps=getattr(ctx, "v4_splitkv_steps", [0] * 16),
-        lc_video=ctx.lc_video,
+        fi_video=ctx.fi_video,
         w4a16=ctx.w4a16,
         w4a16_rows=ctx.w4a16_rows,
         native_w4a4=ctx.w4a4,

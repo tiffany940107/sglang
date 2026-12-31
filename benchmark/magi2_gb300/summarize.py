@@ -16,7 +16,7 @@ SPARSE = [
     if step not in CACHE or layer < 2 or layer >= 38
 ]
 BASELINE = "fp8_moe_sol1"
-OPTIMIZED = "nvfp4_moe_sol2_v5"
+OPTIMIZED = "flashinfer_nvfp4_sol2"
 FULL_SWEEP = (
     "short first p2_a split_first split_a split_b p2_b p0_a p0_b direct_first "
     "direct2_a direct0_a direct1_a direct1_b direct0_b direct2_b sink_first "
@@ -59,7 +59,10 @@ def check_rank(row, rank, name, optimized):
     if optimized:
         require(
             row["formats"] == ["nvfp4"] * 36
-            and row["lc_video"] == VIDEO_CALLS
+            and row["flashinfer_revision"] == "09d7b8cda95d53a1cdbcbba37bad7186979c3125"
+            and row["ep8_overlap_calls"] == 396
+            and row["fi_rows"] == 396 * 226800
+            and row["fi_video"] == VIDEO_CALLS
             and row["w4a16"] == [36] * 16
             and row["nvfp4_calls"] == 180
             and row["native_w4a4"] == [0] * 16
@@ -148,8 +151,8 @@ def timing(matrix):
 
 
 def summarize(baseline, optimized):
-    ref, v5 = timing(baseline), timing(optimized)
-    a, b = ref["mean_s"], v5["mean_s"]
+    ref, candidate = timing(baseline), timing(optimized)
+    a, b = ref["mean_s"], candidate["mean_s"]
     return {
         "workload": dict(
             gb300_gpus=8,
@@ -169,7 +172,7 @@ def summarize(baseline, optimized):
             split_kv_factor=8,
             direct_output_calls_per_rank=340,
             fused_sink_calls_per_rank=340,
-            **v5,
+            **candidate,
         ),
         "mean_latency_comparison": dict(
             speedup=a / b, saved_s=a - b, reduction_pct=100 * (1 - b / a)
@@ -178,40 +181,35 @@ def summarize(baseline, optimized):
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__, epilog="Omit both directories to replay results.json."
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--baseline", type=Path, required=True, help="FP8 Sol1 output directory"
     )
-    parser.add_argument("--baseline", type=Path, help="FP8 Sol1 output directory")
-    parser.add_argument("--optimized", type=Path, help="NVFP4 Sol2 output directory")
+    parser.add_argument(
+        "--optimized",
+        type=Path,
+        required=True,
+        help="FlashInfer NVFP4 Sol2 output directory",
+    )
     args = parser.parse_args()
-    if bool(args.baseline) != bool(args.optimized):
-        parser.error("Provide both directories or omit both to replay results.json")
-    if args.baseline:
-        request = read(args.baseline / "repeat1.request.json")
-        require(
-            request["prompt"].strip()
-            and request["size"] == "1280x720"
-            and request["num_frames"] == 250
-            and request["fps"] == 25
-            and request["num_inference_steps"] == 16
-            and request["guidance_scale"] == 1
-            and request["quality"] == "high"
-            and request["seed"] == 42
-            and request["enable_cache_dit"] is True
-            and request["cache_dit_params"] == {"scm_preset": "magi2_s5"},
-            "Unexpected benchmark request",
-        )
-        result = summarize(
-            baseline=samples(args.baseline, request, optimized=False),
-            optimized=samples(args.optimized, request, optimized=True),
-        )
-    else:
-        saved = read(Path(__file__).with_name("results.json"))
-        result = summarize(
-            baseline=saved[BASELINE]["warm_rank_s"],
-            optimized=saved[OPTIMIZED]["warm_rank_s"],
-        )
-        require(result == saved, "Stored statistics disagree with rank timings")
+    request = read(args.baseline / "repeat1.request.json")
+    require(
+        request["prompt"].strip()
+        and request["size"] == "1280x720"
+        and request["num_frames"] == 250
+        and request["fps"] == 25
+        and request["num_inference_steps"] == 16
+        and request["guidance_scale"] == 1
+        and request["quality"] == "high"
+        and request["seed"] == 42
+        and request["enable_cache_dit"] is True
+        and request["cache_dit_params"] == {"scm_preset": "magi2_s5"},
+        "Unexpected benchmark request",
+    )
+    result = summarize(
+        baseline=samples(args.baseline, request, optimized=False),
+        optimized=samples(args.optimized, request, optimized=True),
+    )
     print(json.dumps(result, indent=2, allow_nan=False))
 
 

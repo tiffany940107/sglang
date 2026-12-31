@@ -47,36 +47,18 @@ def check(row, i, n, frames, arm):
     )
     mask = [8, 10, 11, 13, 14]
     expect(row["cache_steps"] == mask and row["steps"] == list(range(16)), "S5")
-    c = row.get("lc", row.get("longcheng"))
     video = [36 * int(j not in mask and j >= ps) for j in range(16)]
     times = sum(video)
     expect(
-        row["lc_video"] == video and row["nvfp4_calls"] == 576 - times,
+        row["fi_video"] == video and row["nvfp4_calls"] == 576 - times,
         "per-step video W4A4 count",
     )
     expect(
-        c["n256_v3"] == c["fast_route"] == c["routed"] == c["protected"] == times,
-        "N256 v3",
+        row["flashinfer_revision"] == "09d7b8cda95d53a1cdbcbba37bad7186979c3125"
+        and row["fi_rows"] == times * (226800 if frames == 250 else 46800),
+        "FlashInfer revision and token count",
     )
-    expect(
-        c["video_rows"] == times * (226800 if frames == 250 else 46800), "video rows"
-    )
-    expect(
-        c["defer_in"] == c["direct_video"] == times
-        and c.get("early_join", 0) == 36 * ps,
-        "overlap",
-    )
-    expect(c.get("ring_ce", 0) == 0 and c["v3_nccl"] == 792, "NCCL")
-    expect(
-        c["joined"]
-        == c["parallel"]
-        == c["split_fused"]
-        == c["merge_fused"]
-        == c["dense_mlp"]
-        == c["dense_spec"]
-        == 396,
-        "fusion",
-    )
+    expect(row["ep8_overlap_calls"] == 396, "EP8 NCCL overlap")
     expect(
         row["w4a16"] == [36] * 16
         and min(row["w4a16_rows"]) > 0
@@ -84,7 +66,8 @@ def check(row, i, n, frames, arm):
         "nonvideo",
     )
     expect(
-        sum(sz for sz, x in zip(row["w4a16_rows"], video) if x) == c["protected_rows"],
+        sum(sz for sz, x in zip(row["w4a16_rows"], video) if x)
+        == row["fi_protected_rows"],
         "W4A16 rows",
     )
     s = row["sol"]
@@ -177,7 +160,7 @@ def measure(out, port, n):
             pipeline_s=max(rank_s),
             media=probe(path, frames),
             peak_gib=max(r["peak_allocated_gib"] for r in data),
-            lc_video=data[0]["lc_video"],
+            fi_video=data[0]["fi_video"],
             w4a16_rows=data[0]["w4a16_rows"],
         )
         res.append(item)

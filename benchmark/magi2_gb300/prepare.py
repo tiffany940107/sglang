@@ -28,14 +28,10 @@ def copy(source, dest):
 
 
 def stage_optimized(args, source, deps):
-    from optimized.moe_dependency import install
-
     verify(args.sol2, deps["sol2"])
-    verify(args.moe_source, deps["moe"])
     copy(args.sol2, source / "sol_attn2")
-    install(source / RUNTIME, args.moe_source, args.moe_refs)
     shutil.copyfile(
-        ROOT / "optimized/magi2_longcheng.py", source / RUNTIME / "magi2_longcheng.py"
+        ROOT / "optimized/magi2_flashinfer.py", source / RUNTIME / "magi2_flashinfer.py"
     )
     for file in (
         "attention.py",
@@ -50,7 +46,7 @@ def stage_optimized(args, source, deps):
     if args.compact:
         plan = [entry for entry in plan if entry[0] in FAST_PLAN]
         if [entry[0] for entry in plan] != FAST_PLAN:
-            raise ValueError("Wrong V5 request order")
+            raise ValueError("Wrong compact request order")
     (source / "plan.json").write_text(json.dumps(plan, indent=2) + "\n")
 
 
@@ -87,20 +83,15 @@ def main():
         help="Path to Sol 0.5 sol_attn package with LSE support",
     )
     p.add_argument("--sol2", type=Path, help="Path to the sol_attn2 package")
-    p.add_argument("--moe-source", type=Path, help="Authorized NVFP4 module checkout")
-    p.add_argument(
-        "--moe-refs", type=Path, help="Prepared directory containing ref/flashinfer"
-    )
     p.add_argument(
         "--compact",
         action="store_true",
-        help="Use five V5 requests instead of the historical sweep",
+        help="Use five requests instead of the historical sweep",
     )
     args = p.parse_args()
-    extra = (args.sol2, args.moe_source, args.moe_refs)
-    if args.profile == "optimized" and not all(extra):
-        p.error("V5 needs --sol2, --moe-source and --moe-refs")
-    if args.profile == "baseline" and (any(extra) or args.compact):
+    if args.profile == "optimized" and args.sol2 is None:
+        p.error("The FlashInfer profile needs --sol2")
+    if args.profile == "baseline" and (args.sol2 is not None or args.compact):
         p.error("Only --sol1 is used for the FP8 baseline")
     dest = args.output.resolve()
     if dest.exists() or dest.is_relative_to(REPO):

@@ -44,32 +44,5 @@
     "sm103/runtime.py": "7adeeea3dc73959b4fa1060297221f7e48b75bc8231929e5a1dca72f3f1278b6",
     "sm103/saved.py": "b73995d32d6bcc98eb340472eb80ee4fc076efe2647c745b0f6d9ef6e23de783",
     "sm103/train.py": "6379f61282d682b6484a938135a326ef95801d302860a528b58ade253e99753c"
-  },
-  "moe": {
-    "experiment/__init__.py": "b03a70699dbc8a0718cf6c1d6032d507156d95c4367d02e79121856a22233fa4",
-    "experiment/flashmoe/__init__.py": "45f564a35a2120b9cd09a7b8adc9749dc5211bd52430c744dedbd74bb46e9570",
-    "experiment/flashmoe/async_schedule.py": "6cbe6dce7c2320cc1049682f38c0cc41731b9ab7391fbe387bbc7b8035449353",
-    "experiment/flashmoe/benchmark_latent.py": "478dc859cb9145e7e4d070ab7ba8451e02d3f5aecf4905f5f87cfb8b742b1535",
-    "experiment/flashmoe/common/__init__.py": "1b59e956ab16491171cb3ddc8473e2e58a260ae5d0fdd1673f5587c3719a7df2",
-    "experiment/flashmoe/common/grouped.py": "31e801ce920dd651c4d2b867567576cce5d14a923919318c6518f8b3c1454864",
-    "experiment/flashmoe/common/primitives.py": "8366817ec5360bd6954f933b2e80cb8470c133a8320d3bb1bab9a8213862b60d",
-    "experiment/flashmoe/dense_fused_mlp.py": "48dfcd914fe317c6c800ef0ff7c0895795d96f669b3352aea640dbd959fbdb7f",
-    "experiment/flashmoe/dense_opt.py": "910915870b8b44b57cab445a16c02743dd2da2c30b07cc03384a325473132627",
-    "experiment/flashmoe/fast_combine.py": "1ae47a517ae14185af2d728faa140ba4c68a85dd9eab339f508fdeee28ef910a",
-    "experiment/flashmoe/fast_dispatch.py": "10ed3bce0afb3c75f04ff30f457163bae2c075d94cfd7d333d1b3f40573d971f",
-    "experiment/flashmoe/fast_router_sm100.py": "8d88a20a5bffc74f182a49c8fe008e7e23ec4b5ca6eb33574a461cc1c6d3073c",
-    "experiment/flashmoe/fused_outer.py": "ea1e93cd563336db30e41d73e6cead4c3f26d6d778fba52dc2dad1b17838619b",
-    "experiment/flashmoe/grouped_mxfp8_sm100.py": "357e266b553ac2e89489f53a02bea75e37f939ca42aad9580dcce3b0a902dc87",
-    "experiment/flashmoe/grouped_nvfp4_n256.py": "9e8d437d5d82567913606774ac78a42c90b9435b4768f21ac35b1693417a581f",
-    "experiment/flashmoe/grouped_sm100.py": "e8ee3a91440abff256d34deb83fb5dae54c433802ac4fd89fed3943c758be626",
-    "experiment/flashmoe/grouped_sm100_adaptive.py": "ae1832f88e304dd37dc2f365f9b058fa51c70e02a33e3c479f9cea182fb9119b",
-    "experiment/flashmoe/head_exchange.py": "91aa4d055a677e6d0e1405eb40c5e3c9cfa43e919c1d41dc72fe48c1f3fa4cee",
-    "experiment/flashmoe/interface.py": "9d84dd83c8f4514191dc4eb83b84b562356fbf8e855c65919149b12b6570d932",
-    "experiment/flashmoe/p2p_exchange.py": "7130b551e0d4bb1ac92d1aeca8a3edb97e2c2eb90b7e52763cc63ca895f08991",
-    "experiment/flashmoe/preprocess.py": "2ed4540ffa4b7b9749cee31f4c2b99157829b3c07c2c2f61179d92213964bdf9",
-    "routed.py": "a431cf4890452bb90482250b0b83f38733a841bfbaf1f0af2b442dc88821291c",
-    "tools/compare.py": "bf5d3b59f69b730a70739659a34640aaca10f5d8533e6a17162375e927d1834a",
-    "tools/refs.sha256": "42ffa6932d46c141d16e205a3956a334e50c42ae6c4b6c16ec0bf3540df2b434",
-    "tools/summarize.py": "0e8e1701e8536691772c17e3e04bf333859409b1766989ec79428ea36bf66cc3"
   }
 }

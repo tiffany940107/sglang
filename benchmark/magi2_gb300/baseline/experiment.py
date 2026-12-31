@@ -43,11 +43,6 @@ def attach(cls):
         ctx.overlaps = 0
         ctx.fp8_heads = {}
         ctx.fa = [0] * 40
-        lc_enabled = os.environ.get("SGLANG_MAGI2_LONGCHENG") == "1"
-        if lc_enabled:
-            from sglang.multimodal_gen.runtime.models.dits import magi2_longcheng as lc
-
-            lc.reset_stats()
         if dist.get_world_size() != 8:
             raise RuntimeError("Expected 8 visible pipeline ranks")
         dist.barrier()
@@ -112,8 +107,6 @@ def attach(cls):
                     for k in ("mhc_attn", "mhc_mlp")
                 ),
             )
-            if lc_enabled:
-                row["longcheng"] = lc.stats()
             if ctx.diagnostics:
                 d = torch.stack(ctx.diagnostics)
                 row["calibration"] = {
