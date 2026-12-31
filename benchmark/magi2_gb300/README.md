@@ -9,16 +9,32 @@ This experiment connects [FlashInfer PR #11630](https://github.com/flashinfer-ai
 
 ## Measured warm pipeline times
 
-The same eight GB300 GPUs generated a 10-second 720p video with stereo audio in **28.91 seconds** on average with FlashInfer NVFP4 and Sol 2. The full change saves **32.14 seconds** (52.64%) versus the EP8 FP8 and Sol 1 baseline.
+On the same eight GB300 GPUs, FlashInfer NVFP4 MoE and Sol 2 delivered a **2.11× pipeline speedup** over FP8 MoE and Sol 1. Generating a 10-second 720p video with stereo audio took **28.91 seconds** on average, saving **32.14 seconds (52.64%)**. Both profiles used EP8 and Cache-DiT S5.
 
-| Profile | Warm 1 | Warm 2 | Mean | Speedup |
+| Profile | Warm 1 | Warm 2 | Mean | Speedup vs. FP8 + Sol 1 |
 | --- | ---: | ---: | ---: | ---: |
 | FP8 MoE + Sol 1 | 61.529 s | 60.560 s | 61.044 s | 1.00× |
 | FlashInfer NVFP4 MoE + Sol 2 | 28.904 s | 28.914 s | 28.909 s | **2.11×** |
 
 The optimized profile ran first with `--compact`, followed by a fresh baseline server on the same two trays. These are two warm requests per profile for one prompt. The [per-rank timings](results.json) include `sink0_a` and `sink0_b` for FlashInfer and `repeat1` and `repeat2` for FP8. Recompute the means and speedup with `python3 benchmark/magi2_gb300/summarize.py` from the repository root.
 
-The [previous V5 experiment](https://github.com/tiffany940107/sglang/tree/fc7b27b7dce961522e4b6138f3284645a9c641ab/benchmark/magi2_gb300) used separate expert, outer projection and dense kernels. Its 29.05 s measurement belongs to that implementation. The two experiments used different allocations and warmup schedules. The small latency difference does not establish a repeatable speedup over V5. The FP8 versus NVFP4 comparison includes both the attention and MoE changes.
+Speedup is the baseline mean divided by the optimized mean, using unrounded times. Each request uses the slowest of eight synchronized ranks. This comparison includes both the attention and MoE changes.
+
+### Comparison with the previous V5 run
+
+The [V5 measurements](https://github.com/tiffany940107/sglang/blob/fc7b27b7dce961522e4b6138f3284645a9c641ab/benchmark/magi2_gb300/results.json) averaged **29.054 s**, or **2.06×** against the earlier 59.894 s FP8 baseline. Using the current 61.044 s baseline gives **2.10×** for V5 and **2.11×** for FlashInfer. FlashInfer took 0.145 s less (0.50%). The runs used different GPU allocations and warmup schedules, so this small difference does not establish a repeatable gain over V5.
+
+### Routed experts on one B300
+
+This separate test compares the local NVFP4 routed experts against V5 using synthetic inputs with two local heads. The FlashInfer adapter copies video outputs back into token order when it also processes protected text or audio rows. The last row includes one output copy.
+
+| Implementation | Median for 226,800 video tokens | Speedup vs. V5 |
+| --- | ---: | ---: |
+| V5 NVFP4 | 7.284 ms | 1.000× |
+| FlashInfer NVFP4 | 5.484 ms | 1.328× |
+| FlashInfer NVFP4 with output copy | 5.625 ms | **1.295×** |
+
+Each median pools two rounds of 30 interleaved CUDA event samples per implementation. These timings exclude shared and modality experts, inter-GPU communication, attention and decoding.
 
 ## What runs on each rank
 

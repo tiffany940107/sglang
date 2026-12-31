@@ -27,6 +27,19 @@ SGLang is an open-source inference framework for large language, vision-language
 >
 > Go deep on inference, training, and AI hardware through technical talks, live demos, and hands-on workshops. Bring your deployment challenges and meet the engineers and researchers building the stack.
 
+## MAGI-2 benchmark on 8× GB300
+
+This branch measured a **2.11× pipeline speedup** for a 10-second 720p video with stereo audio. Switching both MoE and attention cut mean latency by **32.14 seconds (52.64%)**.
+
+| SGLang configuration | Mean warm latency | Speedup vs. FP8 + Sol 1 |
+| --- | ---: | ---: |
+| FP8 MoE + Sol 1 | 61.044 s | 1.00× |
+| FlashInfer NVFP4 MoE + Sol 2 | **28.909 s** | **2.11×** |
+
+Both configurations used Cache-DiT S5, EP8 and the same eight GPUs. Each mean covers two warm runs of the same prompt (250 frames, 16 steps), including audio and video decoding. Timing excludes loading, warmup, transport and MP4 encoding.
+
+[Benchmark setup and comparisons](benchmark/magi2_gb300/README.md) · [Per-GPU timings](benchmark/magi2_gb300/results.json)
+
 ## Get Started
 
 Pull the Docker image, which includes SGLang and its dependencies:
