@@ -1,0 +1,14 @@
+{
+  "prompt": "An airport departure board updates above a busy terminal. The letters flip as a boarding announcement echoes through the hall.",
+  "size": "1280x720",
+  "num_frames": 250,
+  "fps": 25,
+  "seed": 42,
+  "num_inference_steps": 16,
+  "guidance_scale": 1,
+  "quality": "high",
+  "enable_cache_dit": true,
+  "cache_dit_params": {
+    "scm_preset": "magi2_s5"
+  }
+}

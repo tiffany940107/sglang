@@ -1,0 +1,266 @@
+--- a/sglang/kernels/ops/diffusion/gemm/magi2_moe_fp4_blackwell.py
++++ b/sglang/kernels/ops/diffusion/gemm/magi2_moe_fp4_blackwell.py
+@@ -518,6 +518,14 @@
+         )
+
+     def _run(self, x, ids, weights, *, w4a16: bool):
++        import experiment
++        ctx = experiment.ACTIVE
++        if ctx is not None:
++            if w4a16:
++                ctx.w4a16[ctx.step] += 1
++                ctx.w4a16_rows[ctx.step] += len(x) // self.num_heads
++            else:
++                ctx.w4a4[ctx.step] += 1
+         max_rows = min(
+             self._DET_MAX_ROWS, ((1 << 31) - 1) // (self.head_dim * ids.shape[1])
+         )
+--- a/sglang/multimodal_gen/runtime/cache/magi2_cache.py
++++ b/sglang/multimodal_gen/runtime/cache/magi2_cache.py
+@@ -895,6 +895,9 @@
+
+         # Snapshot and gather exact pre-Mn non-video rows BEFORE orig_apply_cache
+         # in case cache-dit updates hidden_states in place.
++        import experiment
++        if experiment.ACTIVE is not None:
++            experiment.ACTIVE.asym.add(experiment.ACTIVE.step)
+         h_nv_in = asym_ctrl.gather_nonvideo(hidden_states)
+         h_video_extrap, new_enc = orig_apply_cache(hidden_states, *args, **kwargs)
+         h_nv_out = asym_ctrl.run_nonvideo_middle_blocks(h_nv_in, mn_blocks)
+--- a/sglang/multimodal_gen/runtime/layers/attention/backends/magi2_sol_attn.py
++++ b/sglang/multimodal_gen/runtime/layers/attention/backends/magi2_sol_attn.py
+@@ -216,6 +216,7 @@
+     force_dense_video_ranges: tuple[tuple[int, int], ...] = (),
+     has_video_ref: bool = False,
+     stats: Magi2SolRuntimeStats | None = None,
++    full_fa=None,
+ ) -> torch.Tensor | None:
+     """Attempt public CUDA Sol-Attn on MAGI-2 ``[1, valid, H_q/H_kv, 128]``.
+
+@@ -334,6 +335,16 @@
+                 "high_exact_ratio",
+                 f"exact_block_ratio={exact_ratio:.3f} >= {cfg['max_exact_ratio']}",
+             )
++
++    # Experimental SM103 adapter. Retain the native D3, reference, and mask checks.
++    if full_fa is not None:
++        from hybrid import run
++        out,lse = run(q_valid,k_valid,v_valid,sink,exact_mask,softmax_scale,full_fa,step,layer_idx)
++        if stats is not None:
++            if stats.sparse_calls==0:
++                logger.info("MAGI-2 Sol2 Full4 active with BF16 protected regions")
++            stats.record_sparse("sol_attn2:sm103-full4")
++        return apply_attention_sink_and_pad(out,lse,sink,total_len)
+
+     h_q = int(q_valid.shape[2])
+     h_kv = int(k_valid.shape[2])
+@@ -408,6 +419,9 @@
+                 get_sol_attn_backend(q_valid.device),
+             )
+         stats.record_sparse(f"sol_attn:{get_sol_attn_backend(q_valid.device)}")
++        import experiment
++        if experiment.ACTIVE is not None:
++            experiment.ACTIVE.sol1_calls.append((step,layer_idx))
+
+     # Apply MAGI-2 learned sinks using FP32 LSE [1, H_q, valid] (NOT sol_attn sink_tokens!).
+     return apply_attention_sink_and_pad(
+--- a/sglang/multimodal_gen/runtime/models/dits/magi2_base.py
++++ b/sglang/multimodal_gen/runtime/models/dits/magi2_base.py
+@@ -221,8 +221,8 @@
+                 from flashinfer.fused_moe.cute_dsl import B12xMoEWrapper  # noqa: F401
+
+                 return
+-            if device.type != "cuda" or ep_size != 4:
+-                raise ValueError("Resident NVFP4 experts require CUDA EP4")
++            if device.type != "cuda" or ep_size not in (4,8):
++                raise ValueError("Test requires CUDA EP4 or EP8")
+             from sglang.kernels.ops.diffusion.gemm.magi2_moe_fp4_blackwell import (
+                 magi2_blackwell_fp4_supported,
+             )
+@@ -1734,6 +1734,7 @@
+             and not torch.compiler.is_compiling()
+             and is_magi2_cuda_sol_selected()
+         ):
++            self._ensure_impl(q.dtype, q.size(2), k.size(2))
+             sol_out = try_magi2_cuda_sol_attend(
+                 q_valid,
+                 k_valid,
+@@ -1746,6 +1747,7 @@
+                 sol_force_mask_cache=sol_force_mask_cache,
+                 force_dense_video_ranges=force_dense_video_ranges,
+                 stats=self._sol_stats,
++                full_fa=self.impl.forward,
+             )
+             if sol_out is not None:
+                 return sol_out
+@@ -3025,10 +3027,15 @@
+             and self.shared_gate_up_proj._can_run_fp8(x)
+             and self.modality_gate_up_proj._can_run_fp8(x)
+         )
++        from . import magi2_longcheng as _lc_outer
++        fuse_outer = (not share_fp8 and request_allows("high")
++                      and _lc_outer._outer_supported(self, x, unchunked))
+         x_in = x if x.dtype == torch.bfloat16 else x.bfloat16()
+         if share_fp8:
+             x_q, x_s = quantize_activation_fp8(x_in)
+             split = self.split_linear.forward_prequant_fp8(x_q, x_s, ids, x_bf16=x_in)
++        elif fuse_outer:
++            split = _lc_outer._outer_split(self, x)
+         else:
+             split = self.split_linear(x, ids)
+         # Preserve the reference expert GEMM shapes and accumulation order.
+@@ -3053,6 +3060,11 @@
+                     x_q, x_s, ids, x_bf16=x_in
+                 )
+             else:
++                from . import magi2_longcheng as _lc_dense
++                if request_allows("high"):
++                    output = _lc_dense._dense_branch(self, x_in, ids, specific=False)
++                    if output is not None:
++                        return output
+                 sh_up = self.shared_gate_up_proj(x, ids)
+             return _swiglu_linear(self.shared_down_proj, sh_up, ids)
+
+@@ -3062,9 +3074,18 @@
+                     x_q, x_s, ids, x_bf16=x_in
+                 )
+             else:
++                from . import magi2_longcheng as _lc_dense
++                if request_allows("high"):
++                    output = _lc_dense._dense_branch(self, x_in, ids, specific=True)
++                    if output is not None:
++                        return output
+                 mod_up = self.modality_gate_up_proj(x, ids)
+             return _swiglu_linear(self.modality_down_proj, mod_up, ids)
+
++        if fuse_outer:
++            return _lc_outer._outer_forward_parts(
++                self, split, gather_fn, scatter_fn, video_prefix_len, nonvideo_spans
++            )
+         return_fp8_routed = (
+             self.merge_linear._can_run_fp8(split)
+             and not self.merge_linear._w_bf16_modalities
+@@ -3674,6 +3695,13 @@
+                         )
+                     experts._gptq_int4 = Magi2GptqExperts(packed_experts)
+                 elif fmt == "nvfp4":
++                    from . import magi2_longcheng as _lc
++                    if _lc.selected(block_idx):
++                        if packed_experts is not None:
++                            raise ValueError("Longcheng pack requires the original BF16 tensors")
++                        _lc.prepare(block.mlp.moe_mlp)
++                    else:
++                        _lc.clear(block.mlp.moe_mlp)
+                     experts.quantize_experts_nvfp4(
+                         release_bf16=release, packed=packed_experts
+                     )
+--- a/sglang/multimodal_gen/runtime/models/dits/magi2_moe.py
++++ b/sglang/multimodal_gen/runtime/models/dits/magi2_moe.py
+@@ -19,6 +19,8 @@
+     request_allows,
+ )
+ from sglang.multimodal_gen.runtime.utils.logging_utils import init_logger
++
++from . import magi2_longcheng as _lc
+
+ logger = init_logger(__name__)
+
+@@ -1474,6 +1476,7 @@
+
+     def clear_weight_cache(self) -> None:
+         # The weight updater can write through .data without bumping _version.
++        _lc.clear(self)
+         self.router._gate_bf16x3.clear()
+         self.router._gate_bf16x3_per_head.clear()
+         if self.experts._fp8_cache is not None:
+@@ -1617,6 +1620,13 @@
+             single_tail = None
+             chunk_tails = [None] * len(parts)
+         eff_tail = single_tail if single_tail is not None else 0
++        if getattr(_lc._state, "fused_outer", False):
++            # chunk_tails/chunk_ranges above are the native SGLang values.
++            # The caller has checked SM10x, NCCL, TP1 and a single full chunk.
++            packed = hidden_states.view(self.ep_size, len(hidden_states), self.local_num_heads * 512)
++            return self._forward_nccl(
++                packed, gather_beside, scatter_beside, chunk_tails[0], chunk_ranges[0]
++            )
+         if (
+             self.ep_size > 1
+             and hidden_states.is_cuda
+@@ -1761,7 +1771,7 @@
+             is_cuda_sm,
+         )
+
+-        if self.ep_size == 4 and envs.SGLANG_MAGI2_SM103_EP_OVERLAP:
++        if self.ep_size in (4, 8) and envs.SGLANG_MAGI2_SM103_EP_OVERLAP:
+             arch_ok = is_cuda_sm(10, device)
+         elif self.ep_size == 8 and envs.SGLANG_MAGI2_SM90_EP_OVERLAP:
+             arch_ok = is_cuda_cap(9, 0, device)
+@@ -1775,6 +1785,17 @@
+         )
+
+     def _forward_nccl(self, x, gather_beside, scatter_beside, tail_start, tail_ranges):
++        import experiment
++        if experiment.ACTIVE is not None:
++            experiment.ACTIVE.overlaps += 1
++        if self.experts._blackwell_fp4 is not None:
++            alternative = _lc.scheduled(
++                self, x, gather_beside, scatter_beside, tail_start, tail_ranges
++            )
++            if alternative is not None:
++                return alternative
++        if getattr(_lc._state, "fused_outer", False):
++            raise RuntimeError("Packed projection cannot enter token-major fallback")
+         # Drop each staging allocation before starting the next large operation.
+         recv, shared = _nccl_exchange_beside(
+             self._pack_gather(x), self.ep_group, gather_beside
+@@ -2294,6 +2315,16 @@
+         if fp4 is not None:
+             if not request_allows("high"):
+                 raise ValueError("NVFP4 experts require quality='high'")
++            if _lc.enabled and self.ep_size in (4, 8):
++                ranges = _resolved_tail_ranges
++                if _resolved_tail_start == 0 and ranges is None:
++                    ranges = ((0, owned.shape[0]),)
++                shortcut = _lc.run_local(
++                    self, owned, _resolved_tail_start or w8a16_tail_start, ranges,
++                    get_forward_context().current_timestep if self.nvfp4_activation == "mixed" else None,
++                )
++                if shortcut is not None:
++                    return shortcut
+             if self.ep_size == 1:
+                 # SM120 consumes head-local IDs directly from the Base router.
+                 ids, weights, _, _ = self.router.route_base_ranked(owned)
+@@ -2309,6 +2340,9 @@
+             if mixed:
+                 step = get_forward_context().current_timestep
+                 early = step is not None and 0 <= step < fp4.w4a16_early_steps
++            import experiment
++            if experiment.ACTIVE is not None:
++                experiment.ACTIVE.fp4_calls+=1
+             return fp4(
+                 tokens,
+                 ids,
+--- a/sglang/multimodal_gen/runtime/pipelines/magi2_base.py
++++ b/sglang/multimodal_gen/runtime/pipelines/magi2_base.py
+@@ -100,4 +100,6 @@
+         )
+
+
++import experiment
++experiment.attach(Magi2BasePipeline)
+ EntryClass = Magi2BasePipeline
+--- a/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/magi2/base_denoising.py
++++ b/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/magi2/base_denoising.py
+@@ -979,7 +979,11 @@
+                 bcg_plan_kwargs = (
+                     step_plan.bcg_kwargs() if bcg_runner is not None else None
+                 )
++                import experiment
+                 for i in range(len(times)):
++                    if experiment.ACTIVE is not None:
++                        experiment.ACTIVE.step = i
++                        experiment.ACTIVE.steps.append(i)
+                     self.check_cancelled(batch)
+                     x[:v, :channels] = video.flatten(1).T
+                     x[audio_start:audio_end] = audio
