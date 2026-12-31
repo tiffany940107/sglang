@@ -7,7 +7,18 @@ This experiment connects [FlashInfer PR #11630](https://github.com/flashinfer-ai
 | `baseline` | [SGLang grouped FP8 with the EP8 port](baseline/sglang.patch) | Sol 1 | Cache-DiT S5 |
 | `optimized` | [FlashInfer NVFP4](optimized/magi2_flashinfer.py) from step 0 on the timed requests | Sol 2 with fused sink and Split-KV 8 | Cache-DiT S5 |
 
-The [previous V5 experiment](https://github.com/tiffany940107/sglang/tree/fc7b27b7dce961522e4b6138f3284645a9c641ab/benchmark/magi2_gb300) used separate expert, outer projection and dense kernels. Its 29.05 s measurement belongs to that implementation. Collect fresh rank logs for this branch. The FP8 versus NVFP4 comparison includes both the attention and MoE changes.
+## Measured warm pipeline times
+
+The same eight GB300 GPUs generated a 10-second 720p video with stereo audio in **28.91 seconds** on average with FlashInfer NVFP4 and Sol 2. The full change saves **32.14 seconds** (52.64%) versus the EP8 FP8 and Sol 1 baseline.
+
+| Profile | Warm 1 | Warm 2 | Mean | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| FP8 MoE + Sol 1 | 61.529 s | 60.560 s | 61.044 s | 1.00× |
+| FlashInfer NVFP4 MoE + Sol 2 | 28.904 s | 28.914 s | 28.909 s | **2.11×** |
+
+The optimized profile ran first with `--compact`, followed by a fresh baseline server on the same two trays. These are two warm requests per profile for one prompt. The [per-rank timings](results.json) include `sink0_a` and `sink0_b` for FlashInfer and `repeat1` and `repeat2` for FP8. Recompute the means and speedup with `python3 benchmark/magi2_gb300/summarize.py` from the repository root.
+
+The [previous V5 experiment](https://github.com/tiffany940107/sglang/tree/fc7b27b7dce961522e4b6138f3284645a9c641ab/benchmark/magi2_gb300) used separate expert, outer projection and dense kernels. Its 29.05 s measurement belongs to that implementation. The two experiments used different allocations and warmup schedules. The small latency difference does not establish a repeatable speedup over V5. The FP8 versus NVFP4 comparison includes both the attention and MoE changes.
 
 ## What runs on each rank
 
@@ -54,10 +65,10 @@ B=benchmark/magi2_gb300
 # WORK is a fresh shared location. SOL1 and SOL2 point at package directories.
 python3 "$B/prepare.py" baseline "$WORK/fp8" --sol1 "$SOL1"
 python3 "$B/prepare.py" optimized "$WORK/fi" \
-  --sol1 "$SOL1" --sol2 "$SOL2"
+  --sol1 "$SOL1" --sol2 "$SOL2" --compact
 ```
 
-Add `--compact` to the optimized preparation command to stage five requests. The full sweep stages 31 requests. Both include the two unprotected `sink0` requests. Record the schedule used because the warmup history differs.
+The measured compact run stages five requests. Omit `--compact` for a 31-request sweep. Both include the two unprotected `sink0` requests. Record the schedule used because the warmup history differs.
 
 ## Run the matched pair
 
@@ -66,7 +77,7 @@ Set `HOST0` and `HOST1` to the two allocated hostnames in rank order. Set `MODEL
 ```bash
 set -eu
 export HOST0 HOST1 MODEL WORK
-for profile in fp8 fi; do
+for profile in fi fp8; do
   export PROFILE="$profile"
   srun -N2 -n2 --ntasks-per-node=1 --gpus-per-node=4 --distribution=block \
     --nodelist="$HOST0,$HOST1" --kill-on-bad-exit=1 \

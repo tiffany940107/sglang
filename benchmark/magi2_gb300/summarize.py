@@ -181,17 +181,27 @@ def summarize(baseline, optimized):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--baseline", type=Path, required=True, help="FP8 Sol1 output directory"
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Omit both directories to recheck the stored timings.",
     )
+    parser.add_argument("--baseline", type=Path, help="FP8 Sol1 output directory")
     parser.add_argument(
         "--optimized",
         type=Path,
-        required=True,
         help="FlashInfer NVFP4 Sol2 output directory",
     )
     args = parser.parse_args()
+    if bool(args.baseline) != bool(args.optimized):
+        parser.error("Supply both log directories or omit both")
+    if args.baseline is None:
+        saved = read(Path(__file__).with_name("results.json"))
+        result = summarize(
+            saved[BASELINE]["warm_rank_s"], saved[OPTIMIZED]["warm_rank_s"]
+        )
+        require(saved == result, "Stored statistics disagree with the rank timings")
+        print(json.dumps(result, indent=2, allow_nan=False))
+        return
     request = read(args.baseline / "repeat1.request.json")
     require(
         request["prompt"].strip()
